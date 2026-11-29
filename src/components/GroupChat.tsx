@@ -21,12 +21,14 @@ import { fetchGroupMessageWithMentions } from "@/lib/mention-message-data";
  */
 export function GroupChat({
   group: initial,
+  highlightMessageId,
   backHref,
   onActivity,
   onLeft,
   className,
 }: {
   group: GroupLite;
+  highlightMessageId?: string | null;
   backHref?: string;
   onActivity?: () => void;
   onLeft?: () => void;
@@ -53,6 +55,7 @@ export function GroupChat({
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const requestedHighlight = useRef<string | null>(null);
   const typingChRef = useRef<ReturnType<ReturnType<typeof sb>["channel"]> | null>(null);
   const typingReady = useRef(false);
   const lastTypingSent = useRef(0);
@@ -302,7 +305,8 @@ const insert = {
     if (message.id.startsWith("tmp-")) return toast("Attends que le message soit enregistré avant d’y répondre.", "info");
     setReplyTo(message);
   };
-  const jumpToMessage = async (id: string) => {
+  const jumpToMessage = useCallback(async (id: string) => {
+    if (interactions.hiddenIds.has(id)) return toast("Ce message n’est plus accessible.", "info");
     const jump = () => {
       const element = messageRefs.current[id];
       if (!element) return false;
@@ -322,7 +326,17 @@ const insert = {
     const context = [...((before || []) as GroupMessage[]).reverse(), typed, ...((after || []) as GroupMessage[])];
     setMsgs((all) => [...new Map([...all, ...context].map((message) => [message.id, message])).values()].sort((a, b) => +new Date(a.created_at) - +new Date(b.created_at)));
     setTimeout(jump, 80);
-  };
+  }, [group.id, interactions.hiddenIds, toast]);
+
+  useEffect(() => {
+    if (!highlightMessageId) {
+      requestedHighlight.current = null;
+      return;
+    }
+    if (loading || !interactions.ready || requestedHighlight.current === highlightMessageId) return;
+    requestedHighlight.current = highlightMessageId;
+    void jumpToMessage(highlightMessageId);
+  }, [highlightMessageId, loading, interactions.ready, jumpToMessage]);
   const handleThreadScroll = () => {
     const element = scrollRef.current;
     if (!element) return;

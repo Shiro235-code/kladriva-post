@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { sb } from "@/lib/supabase";
+import { findMentionAtCaret } from "@/lib/mentions.mjs";
 import { Avatar } from "./ui";
+
+const PAGE_SIZE = 8;
+const CACHE_TTL = 30_000;
 
 export type MentionProfile = {
   id: string;
@@ -10,6 +14,35 @@ export type MentionProfile = {
   full_name: string;
   avatar_url: string | null;
 };
+
+type MentionContext = { groupId?: string | null; conversationId?: string | null };
+type CacheEntry = { items: MentionProfile[]; cachedAt: number };
+const suggestionCache = new Map<string, CacheEntry>();
+
+function cacheKey(query: string, context: MentionContext, offset: number) {
+  return JSON.stringify([query, context.groupId || null, context.conversationId || null, offset]);
+}
+
+function cachedSuggestions(key: string) {
+  const entry = suggestionCache.get(key);
+  return entry && Date.now() - entry.cachedAt < CACHE_TTL ? entry.items : null;
+}
+
+async function fetchSuggestions(query: string, context: MentionContext, offset: number) {
+  const { data, error } = await sb().rpc("search_mentions", {
+    p_query: query,
+    p_limit: PAGE_SIZE,
+    p_offset: offset,
+    p_group_id: context.groupId || null,
+    p_conversation_id: context.conversationId || null,
+  });
+  if (error) throw error;
+  const items = (data || []) as MentionProfile[];
+  const key = cacheKey(query, context, offset);
+  suggestionCache.set(key, { items, cachedAt: Date.now() });
+  if (suggestionCache.size > 80) suggestionCache.delete(suggestionCache.keys().next().value!);
+  return items;
+}
 
 type Props = {
   value: string;
@@ -26,15 +59,6 @@ type Props = {
   groupId?: string | null;
   conversationId?: string | null;
 };
-
-function activeMention(text: string, caret: number) {
-  const before = text.slice(0, caret);
-  const match = /(^|[^a-zA-Z0-9_.])@([a-zA-Z0-9_]*)$/.exec(before);
-  if (!match) return null;
-  const atIndex = caret - match[2].length - 1;
-  if (atIndex > 0 && /[a-zA-Z0-9_.]/.test(text[atIndex - 1])) return null;
-  return { atIndex, query: match[2].toLowerCase(), endIndex: caret };
-}
 
 export function MentionTextarea({
   value,
@@ -53,51 +77,94 @@ export function MentionTextarea({
 }: Props) {
   const internalRef = useRef<HTMLTextAreaElement>(null);
   const ref = textareaRef || internalRef;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
   const [suggestions, setSuggestions] = useState<MentionProfile[]>([]);
   const [active, setActive] = useState<{ atIndex: number; query: string; endIndex: number } | null>(null);
   const [selected, setSelected] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState(false);
   const request = useRef(0);
+  const loadingMoreRef = useRef(false);
 
   useEffect(() => {
+    const ticket = ++request.current;
     if (!active) {
       setSuggestions([]);
       setError(false);
       setLoading(false);
+      setLoadingMore(false);
+      setHasMore(false);
+      loadingMoreRef.current = false;
       return;
     }
-    const ticket = ++request.current;
-    setLoading(true);
+    const key = cacheKey(active.query, { groupId, conversationId }, 0);
+    const cached = cachedSuggestions(key);
+    setSuggestions(cached || []);
+    setHasMore(!!cached && cached.length === PAGE_SIZE);
+    setLoading(!cached);
     setError(false);
+    setLoadingMore(false);
+    loadingMoreRef.current = false;
     setSelected(0);
-    const timer = window.setTimeout(async () => {
-      try {
-        const { data, error: searchError } = await sb().rpc("search_mentions", {
-          p_query: active.query,
-          p_limit: 8,
-          p_group_id: groupId || null,
-          p_conversation_id: conversationId || null,
-        });
-        if (ticket !== request.current) return;
-        if (searchError) throw searchError;
-        setSuggestions((data as MentionProfile[]) || []);
-      } catch {
-        if (ticket === request.current) {
-          setSuggestions([]);
-          setError(true);
-        }
-      } finally {
-        if (ticket === request.current) setLoading(false);
+    if (cached) return;
+    void fetchSuggestions(active.query, { groupId, conversationId }, 0).then((items) => {
+      if (ticket !== request.current) return;
+      setSuggestions(items);
+      setHasMore(items.length === PAGE_SIZE);
+    }).catch(() => {
+      if (ticket === request.current) {
+        setSuggestions([]);
+        setError(true);
       }
-    }, 250);
-    return () => window.clearTimeout(timer);
+    }).finally(() => {
+      if (ticket === request.current) setLoading(false);
+    });
   }, [active, groupId, conversationId]);
+
+  const prefetch = () => {
+    const key = cacheKey("", { groupId, conversationId }, 0);
+    if (cachedSuggestions(key)) return;
+    void fetchSuggestions("", { groupId, conversationId }, 0).catch(() => {});
+  };
 
   const updateActive = () => {
     const el = ref.current;
     if (!el) return;
-    setActive(activeMention(el.value, el.selectionStart));
+    const next = findMentionAtCaret(el.value, el.selectionStart);
+    setActive((current) =>
+      current?.atIndex === next?.atIndex && current?.query === next?.query && current?.endIndex === next?.endIndex
+        ? current
+        : next
+    );
+  };
+
+  const loadMore = async () => {
+    if (!active || !hasMore || loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    const ticket = request.current;
+    try {
+      const items = await fetchSuggestions(active.query, { groupId, conversationId }, suggestions.length);
+      if (ticket !== request.current) return;
+      setSuggestions((current) => {
+        const known = new Set(current.map((item) => item.id));
+        return [...current, ...items.filter((item) => !known.has(item.id))];
+      });
+      setHasMore(items.length === PAGE_SIZE);
+    } catch {
+      if (ticket === request.current) setError(true);
+    } finally {
+      loadingMoreRef.current = false;
+      if (ticket === request.current) setLoadingMore(false);
+    }
+  };
+
+  const handleSuggestionScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const element = event.currentTarget;
+    if (element.scrollHeight - element.scrollTop - element.clientHeight < 48) void loadMore();
   };
 
   const choose = (profile: MentionProfile) => {
@@ -130,6 +197,10 @@ export function MentionTextarea({
       choose(suggestions[selected]);
       return;
     }
+    if (active && event.key === "Enter" && !event.shiftKey && loading) {
+      event.preventDefault();
+      return;
+    }
     if (active && event.key === "Escape") {
       event.preventDefault();
       setActive(null);
@@ -140,13 +211,22 @@ export function MentionTextarea({
   };
 
   return (
-    <div className={wrapperClassName || "relative flex-1 min-w-0"}>
+    <div ref={rootRef} className={wrapperClassName || "relative flex-1 min-w-0"}>
       <textarea
         ref={ref}
         value={value}
         onChange={(event) => {
           onChange(event.target.value);
-          requestAnimationFrame(updateActive);
+          const next = findMentionAtCaret(event.currentTarget.value, event.currentTarget.selectionStart);
+          setActive(next);
+        }}
+        onFocus={prefetch}
+        onBlur={(event) => {
+          if (!rootRef.current?.contains(event.relatedTarget as Node | null)) {
+            setTimeout(() => {
+              if (!rootRef.current?.contains(document.activeElement)) setActive(null);
+            }, 0);
+          }
         }}
         onClick={updateActive}
         onKeyUp={updateActive}
@@ -156,14 +236,18 @@ export function MentionTextarea({
         maxLength={maxLength}
         rows={rows}
         aria-label={ariaLabel}
+        role="combobox"
+        aria-expanded={!!active}
+        aria-controls={active ? listId : undefined}
         aria-autocomplete="list"
         className={className}
       />
       {active && (
         <div
-          id="mention-suggestions"
+          id={listId}
           role="listbox"
-          className="absolute z-[75] left-0 bottom-full mb-2 w-[min(330px,calc(100vw-48px))] max-h-72 overflow-y-auto rounded-2xl border border-line bg-surface p-1.5 shadow-[var(--shadow-pop)] picker-in"
+          onScroll={handleSuggestionScroll}
+          className="absolute z-[75] left-0 bottom-full mb-2 w-[min(360px,calc(100vw-24px))] max-h-[min(18rem,50vh)] overflow-y-auto overscroll-contain rounded-2xl border border-line bg-surface p-1.5 shadow-[var(--shadow-pop)] picker-in"
         >
           {loading ? (
             <p className="px-3 py-3 text-sm text-muted">Recherche des apprenants…</p>
@@ -176,8 +260,9 @@ export function MentionTextarea({
               key={profile.id}
               type="button"
               role="option"
+              tabIndex={-1}
               aria-selected={index === selected}
-              onMouseDown={(event) => event.preventDefault()}
+              onPointerDown={(event) => event.preventDefault()}
               onMouseEnter={() => setSelected(index)}
               onClick={() => choose(profile)}
               className={`w-full min-h-14 flex items-center gap-3 rounded-xl px-2.5 text-left transition ${index === selected ? "bg-cobalt-soft" : "hover:bg-surface-2"}`}
@@ -189,6 +274,7 @@ export function MentionTextarea({
               </span>
             </button>
           ))}
+          {loadingMore && <p className="px-3 py-2 text-xs text-muted">Chargement…</p>}
         </div>
       )}
     </div>

@@ -11,7 +11,7 @@ import { useToast } from "./Providers";
 import { Avatar, RichText } from "./ui";
 import { MentionTextarea } from "./MentionTextarea";
 
-export function Comments({ postId, postAuthorId, onCount }: { postId: string; postAuthorId: string; onCount: (n: number) => void }) {
+export function Comments({ postId, postAuthorId, groupId, focusCommentId, onCount }: { postId: string; postAuthorId: string; groupId?: string | null; focusCommentId?: string | null; onCount: (n: number) => void }) {
   const { session, profile } = useAuth();
   const toast = useToast();
   const uid = session?.user.id;
@@ -21,7 +21,10 @@ export function Comments({ postId, postAuthorId, onCount }: { postId: string; po
   const [replyTo, setReplyTo] = useState<{ rootId: string; name: string; username: string } | null>(null);
   const [openThreads, setOpenThreads] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
+  const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
+  const [focusMissing, setFocusMissing] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const focusedComment = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -51,6 +54,29 @@ export function Comments({ postId, postAuthorId, onCount }: { postId: string; po
     el.style.height = "auto";
     el.style.height = Math.min(140, el.scrollHeight) + "px";
   }, [text]);
+
+  useEffect(() => {
+    if (!focusCommentId || loading || focusedComment.current === focusCommentId) return;
+    const target = items.find((comment) => comment.id === focusCommentId);
+    if (!target) {
+      setFocusMissing(true);
+      return;
+    }
+    focusedComment.current = focusCommentId;
+    setFocusMissing(false);
+    if (target.parent_id) setOpenThreads((current) => ({ ...current, [target.parent_id!]: true }));
+    const timer = window.setTimeout(() => {
+      const element = document.getElementById(`comment-${focusCommentId}`);
+      if (!element) {
+        setFocusMissing(true);
+        return;
+      }
+      element.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedCommentId(focusCommentId);
+      window.setTimeout(() => setHighlightedCommentId((current) => current === focusCommentId ? null : current), 2200);
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [focusCommentId, items, loading]);
 
   const roots = items.filter((c) => !c.parent_id);
   const repliesOf = (id: string) => items.filter((c) => c.parent_id === id);
@@ -126,7 +152,7 @@ export function Comments({ postId, postAuthorId, onCount }: { postId: string; po
   const Row = ({ c, small }: { c: Comment; small?: boolean }) => {
     const liked = !!uid && c.comment_likes.some((l) => l.user_id === uid);
     return (
-      <div className="flex gap-2.5 group">
+      <div id={`comment-${c.id}`} className={cx("flex gap-2.5 group rounded-2xl transition-colors", highlightedCommentId === c.id && "bg-cobalt-soft/70 ring-2 ring-cobalt/30")}>
         <Link href={`/u/${c.author?.username}`} className="shrink-0"><Avatar profile={c.author} size={small ? 28 : 34} /></Link>
         <div className="min-w-0 flex-1">
           <div className="bg-surface-2 rounded-2xl rounded-tl-md px-3.5 py-2 inline-block max-w-full">
@@ -156,6 +182,7 @@ export function Comments({ postId, postAuthorId, onCount }: { postId: string; po
 
   return (
     <div className="pt-3">
+      {focusMissing && <p role="status" className="mb-3 rounded-xl bg-surface-2 px-3 py-2 text-sm text-muted">Ce commentaire a été supprimé ou n&apos;est plus accessible.</p>}
       {loading ? (
         <div className="space-y-3 py-1">
           <div className="flex gap-2.5"><div className="skeleton w-8 h-8 !rounded-full" /><div className="skeleton h-12 w-2/3 !rounded-2xl" /></div>
@@ -201,6 +228,7 @@ export function Comments({ postId, postAuthorId, onCount }: { postId: string; po
               <MentionTextarea
                 textareaRef={inputRef}
                 value={text}
+                groupId={groupId}
                 ariaLabel={replyTo ? `Répondre à ${replyTo.name}` : "Écrire un commentaire"}
                 rows={1}
                 onChange={setText}

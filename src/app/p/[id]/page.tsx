@@ -8,11 +8,14 @@ import { PostCard } from "@/components/PostCard";
 import { Empty, PostSkeleton } from "@/components/ui";
 import { sb } from "@/lib/supabase";
 import { POST_SELECT, type Post } from "@/lib/types";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 
 export default function PostPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const focusCommentId = searchParams.get("comment");
+  const highlightMentionedContent = searchParams.get("mention") === "1";
   const [post, setPost] = useState<Post | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -37,7 +40,7 @@ export default function PostPage({ params }: { params: Promise<{ id: string }> }
         {loading ? (
           <PostSkeleton />
         ) : post ? (
-          <PostCard post={post} startOpen onDeleted={() => router.push("/feed")} />
+          <PostCard post={post} startOpen focusCommentId={focusCommentId} highlightMentionedContent={highlightMentionedContent} onDeleted={() => router.push("/feed")} />
         ) : (
           <Empty icon={FileX} title="Publication introuvable" text="Elle a peut-être été supprimée par son auteur.">
             <Link href="/feed" className="btn btn-primary">Retour au fil</Link>

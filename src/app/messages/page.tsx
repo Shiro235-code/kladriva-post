@@ -63,6 +63,7 @@ function MessagesInner() {
   const router = useRouter();
   const activeDm = params.get("c");
   const activeGroup = params.get("g");
+  const highlightMessageId = params.get("msg");
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [picker, setPicker] = useState(false);
@@ -267,9 +268,9 @@ function MessagesInner() {
         {/* Discussion ouverte : plein écran sur mobile pour laisser la place d'écrire */}
         <section className={cx("flex-1 min-w-0 min-h-0 flex", anyActive ? "fixed inset-0 z-40 bg-surface md:static md:z-auto" : "hidden md:flex")}>
           {activeGroup && uid && currentGroup ? (
-            <GroupChat key={activeGroup} group={currentGroup} backHref="/messages" className="flex-1" onActivity={afterActivity} onLeft={() => { router.push("/messages"); afterActivity(); }} />
+            <GroupChat key={activeGroup} group={currentGroup} highlightMessageId={highlightMessageId} backHref="/messages" className="flex-1" onActivity={afterActivity} onLeft={() => { router.push("/messages"); afterActivity(); }} />
           ) : activeDm && uid ? (
-            <DmThread key={activeDm} convId={activeDm} row={currentDm} uid={uid} online={!!currentDm?.other && online.has(currentDm.other.id)} onActivity={afterActivity} />
+            <DmThread key={activeDm} convId={activeDm} row={currentDm} uid={uid} online={!!currentDm?.other && online.has(currentDm.other.id)} highlightMessageId={highlightMessageId} onActivity={afterActivity} />
           ) : anyActive && loading ? (
             <div className="flex-1 grid place-items-center"><Spinner /></div>
           ) : anyActive ? (
@@ -302,7 +303,7 @@ function MessagesInner() {
 }
 
 /* ---------------- Discussion privée ---------------- */
-function DmThread({ convId, row, uid, online, onActivity }: { convId: string; row?: Row; uid: string; online: boolean; onActivity: () => void }) {
+function DmThread({ convId, row, uid, online, highlightMessageId, onActivity }: { convId: string; row?: Row; uid: string; online: boolean; highlightMessageId?: string | null; onActivity: () => void }) {
   const toast = useToast();
   const { profile } = useAuth();
   const [msgs, setMsgs] = useState<Message[]>([]);
@@ -321,6 +322,7 @@ function DmThread({ convId, row, uid, online, onActivity }: { convId: string; ro
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const requestedHighlight = useRef<string | null>(null);
   const typingChRef = useRef<ReturnType<ReturnType<typeof sb>["channel"]> | null>(null);
   const typingReady = useRef(false);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -527,7 +529,8 @@ const insert = {
     if (message.id.startsWith("tmp-")) return toast("Attends que le message soit enregistré avant d’y répondre.", "info");
     setReplyTo(message);
   };
-  const jumpToMessage = async (id: string) => {
+  const jumpToMessage = useCallback(async (id: string) => {
+    if (interactions.hiddenIds.has(id)) return toast("Ce message n’est plus accessible.", "info");
     const jump = () => {
       const element = messageRefs.current[id];
       if (!element) return false;
@@ -547,7 +550,17 @@ const insert = {
     const context = [...((before || []) as Message[]).reverse(), typed, ...((after || []) as Message[])];
     setMsgs((all) => [...new Map([...all, ...context].map((message) => [message.id, message])).values()].sort((a, b) => +new Date(a.created_at) - +new Date(b.created_at)));
     setTimeout(jump, 80);
-  };
+  }, [convId, interactions.hiddenIds, toast]);
+
+  useEffect(() => {
+    if (!highlightMessageId) {
+      requestedHighlight.current = null;
+      return;
+    }
+    if (loading || !interactions.ready || requestedHighlight.current === highlightMessageId) return;
+    requestedHighlight.current = highlightMessageId;
+    void jumpToMessage(highlightMessageId);
+  }, [highlightMessageId, loading, interactions.ready, jumpToMessage]);
   const handleThreadScroll = () => {
     const element = scrollRef.current;
     if (!element) return;

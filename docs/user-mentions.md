@@ -15,14 +15,18 @@ Les relations des contenus supprimés sont supprimées en cascade. Les messages 
 
 ## Recherche
 
-La fonction RPC `search_mentions(query, limit, group_id, conversation_id)` :
+La fonction RPC `search_mentions(query, limit, group_id, conversation_id, offset)` :
 
-- recherche sur le pseudo et le nom complet ;
-- limite les suggestions à huit résultats ;
+- s'ouvre dès `@`, y compris avec une recherche vide, sans délai artificiel ;
+- recherche sur le pseudo et le nom complet avec pagination de huit résultats ;
+- précharge la première page au focus et met en cache les résultats contextuels brièvement ;
+- classe les contacts suivis et interactions récentes en premier dans les publications/commentaires ;
 - exclut l'auteur actuel ;
-- limite les suggestions de groupe aux membres ;
+- limite les suggestions des conversations de groupe aux membres ;
 - limite les suggestions privées aux participants de la conversation ;
 - exige une session authentifiée.
+
+La liste est défilable et charge une page supplémentaire à l'approche du bas. La sélection conserve le texte après le curseur, fonctionne au clavier et au toucher et ferme la liste après insertion. Les commentaires et réponses d'une publication de groupe transmettent également son contexte de membres.
 
 ## Notifications
 
@@ -41,10 +45,6 @@ Les fonctions de synchronisation et de résolution sont réservées au propriét
 
 ## Déploiement
 
-Appliquer uniquement après validation :
+La migration `007_user_mentions.sql` est déjà appliquée sur Supabase : **ne pas la réexécuter**. La migration incrémentale `008_mention_suggestions_and_push.sql` ajoute la pagination de recherche et la préférence Push `mentions`, puis étend `claim_push_deliveries`. Elle est préparée localement uniquement et n'a pas été appliquée à distance.
 
-```sql
-\i supabase/migrations/007_user_mentions.sql
-```
-
-Ne pas exécuter la migration automatiquement sur la base de production.
+Le dispatcher mis à jour se trouve dans `supabase/functions/push-dispatcher/index.ts`. Il utilise le token personnalisé déjà en place, le RPC de claim, les leases et les clés VAPID configurées côté Supabase ; aucun secret n'est stocké dans le dépôt. Déployer séparément uniquement après validation explicite.

@@ -10,7 +10,7 @@ import { Avatar, Empty, Spinner } from "@/components/ui";
 import { sb } from "@/lib/supabase";
 import type { Notification } from "@/lib/types";
 import { cx, displayName, reactionOf, timeAgo } from "@/lib/utils";
-import { messageNotificationHref } from "@/lib/message-notifications.mjs";
+import { notificationHref, messageNotificationHref } from "@/lib/message-notifications.mjs";
 
 const SELECT = "*, actor:profiles!notifications_actor_id_fkey(*), post:posts(id,content), group:groups(id,name)";
 
@@ -30,13 +30,7 @@ function describe(n: Notification): { icon: React.ReactNode; text: React.ReactNo
       return {
         icon: <AtSign size={13} className="text-cobalt" />,
         text: <>{who} t&apos;a mentionné</>,
-        href: n.data?.conversation_id
-          ? `/messages?c=${encodeURIComponent(n.data.conversation_id)}`
-          : n.data?.group_id
-            ? `/messages?g=${encodeURIComponent(n.data.group_id)}`
-            : n.data?.post_id
-              ? `/p/${n.data.post_id}`
-              : post,
+        href: notificationHref(n.type, n.data) || post,
       };
     case "follow":
       return { icon: <UserPlus size={13} className="text-mint" />, text: <>{who} s&apos;est abonné à toi</>, href: n.actor ? `/u/${n.actor.username}` : "/feed" };
@@ -56,7 +50,7 @@ function describe(n: Notification): { icon: React.ReactNode; text: React.ReactNo
 
 export default function NotificationsPage() {
   const { session, loading: authLoading } = useAuth();
-  const { refresh, messageSound, setMessageSound } = useActivity();
+  const { refresh, messageSound, setMessageSound, mentionSound, setMentionSound } = useActivity();
   const router = useRouter();
   const uid = session?.user.id;
   const [items, setItems] = useState<Notification[]>([]);
@@ -95,7 +89,7 @@ export default function NotificationsPage() {
 
   const open = async (n: Notification, href: string) => {
     if (!n.read) {
-      await sb().from("notifications").update({ read: true }).eq("id", n.id);
+      await sb().from("notifications").update({ read: true }).eq("id", n.id).eq("user_id", uid);
       refresh();
     }
     router.push(href);
@@ -144,6 +138,10 @@ export default function NotificationsPage() {
               <input type="checkbox" className="accent-[var(--cobalt)]" checked={messageSound} onChange={(e) => setMessageSound(e.target.checked)} />
               <Volume2 size={15} /> Son des messages
             </label>
+            <label className="min-h-10 inline-flex items-center gap-2 rounded-full border border-line bg-surface px-3 text-[13px] font-semibold text-ink-2 cursor-pointer">
+              <input type="checkbox" className="accent-[var(--cobalt)]" checked={mentionSound} onChange={(e) => setMentionSound(e.target.checked)} />
+              <AtSign size={15} /> Son des mentions
+            </label>
             {unread > 0 && <button onClick={markAll} className="btn btn-soft min-h-10 !py-2 text-[13px]">Tout marquer comme lu</button>}
           </div>
         </div>
@@ -161,7 +159,7 @@ export default function NotificationsPage() {
         {loading ? (
           <div className="flex justify-center py-16"><Spinner /></div>
         ) : shown.length === 0 ? (
-          <Empty icon={Bell} title={filter === "unread" ? "Tout est lu" : "Pas encore de notification"} text="Publie, commente et suis d'autres apprenants : leurs réactions apparaîtront ici." />
+          <Empty icon={Bell} title={filter === "unread" ? "Tout est lu" : "Pas encore de notification"} text="Les messages, mentions et interactions apparaîtront ici." />
         ) : (
           <>
             <Group title="Aujourd'hui" list={today} />

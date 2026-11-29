@@ -48,12 +48,6 @@ async function retryPendingPushDeletes(uid: string) {
   } catch { /* Réessaie à la prochaine ouverture de session. */ }
 }
 
-async function disableMessagePreviews(uid: string) {
-  // Normalise uniquement les lignes de l'utilisateur connecté, sous ses politiques RLS.
-  await sb().from("push_subscriptions").update({ show_preview: false })
-    .eq("user_id", uid).eq("show_preview", true);
-}
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -106,7 +100,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const uid = session?.user.id;
     if (uid && typeof window !== "undefined") {
       void retryPendingPushDeletes(uid);
-      void disableMessagePreviews(uid);
     }
   }, [session?.user.id]);
 

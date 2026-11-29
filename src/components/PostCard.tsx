@@ -14,7 +14,7 @@ import { Comments } from "./Comments";
 
 const CLAMP = 420;
 
-export function PostCard({ post, onDeleted, startOpen = false }: { post: Post; onDeleted?: (id: string) => void; startOpen?: boolean }) {
+export function PostCard({ post, onDeleted, startOpen = false, focusCommentId = null, highlightMentionedContent = false }: { post: Post; onDeleted?: (id: string) => void; startOpen?: boolean; focusCommentId?: string | null; highlightMentionedContent?: boolean }) {
   const { session } = useAuth();
   const toast = useToast();
   const router = useRouter();
@@ -32,6 +32,27 @@ export function PostCard({ post, onDeleted, startOpen = false }: { post: Post; o
   const [lightbox, setLightbox] = useState<number | null>(null);
   const [reactionBusy, setReactionBusy] = useState(false);
   const [saveBusy, setSaveBusy] = useState(false);
+  const [highlightedContent, setHighlightedContent] = useState(false);
+  const mentionContentRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (focusCommentId) setOpen(true);
+  }, [focusCommentId]);
+  useEffect(() => {
+    if (!highlightMentionedContent) return;
+    let highlightTimer: number | null = null;
+    const scrollTimer = window.setTimeout(() => {
+      const element = mentionContentRef.current;
+      if (!element) return;
+      element.scrollIntoView({ behavior: "smooth", block: "center" });
+      setHighlightedContent(true);
+      highlightTimer = window.setTimeout(() => setHighlightedContent(false), 2200);
+    }, 60);
+    return () => {
+      clearTimeout(scrollTimer);
+      if (highlightTimer) clearTimeout(highlightTimer);
+    };
+  }, [highlightMentionedContent]);
 
   useEffect(() => {
     setSaved(!!uid && (post.saves || []).some((save) => save.user_id === uid));
@@ -167,7 +188,7 @@ export function PostCard({ post, onDeleted, startOpen = false }: { post: Post; o
         </header>
 
         {post.content && (
-          <div className="mt-3">
+          <div ref={mentionContentRef} className={cx("mt-3 rounded-xl transition-colors", highlightedContent && "bg-cobalt-soft/70 ring-2 ring-cobalt/30")}>
             <RichText text={shown} mentions={post.post_mentions} className="text-[15.5px] leading-[1.6] text-ink" />
             {long && (
               <button onClick={() => setExpanded((e) => !e)} className="text-sm font-semibold text-muted hover:text-ink mt-1">
@@ -272,7 +293,7 @@ export function PostCard({ post, onDeleted, startOpen = false }: { post: Post; o
 
       {open && (
         <div className="px-4 sm:px-5 pb-4 border-t border-line">
-          <Comments postId={post.id} postAuthorId={post.author_id} onCount={setCommentCount} />
+          <Comments postId={post.id} postAuthorId={post.author_id} groupId={post.group_id} focusCommentId={focusCommentId} onCount={setCommentCount} />
         </div>
       )}
 

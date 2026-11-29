@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Bell, BellOff, Check, ChevronRight, CircleAlert, Smartphone, Trash2, Users, MessageCircle, ShieldCheck, Volume2 } from "lucide-react";
+import { Bell, BellOff, Check, ChevronRight, CircleAlert, Smartphone, Trash2, Users, MessageCircle, ShieldCheck, Volume2, AtSign } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
 import { useAuth } from "@/components/AuthProvider";
 import { useActivity } from "@/components/Providers";
@@ -11,7 +11,7 @@ import { cx } from "@/lib/utils";
 
 type PushDevice = {
   id: string; endpoint: string; device_label: string | null;
-  private_messages: boolean; group_messages: boolean; show_preview: boolean; created_at: string;
+  private_messages: boolean; group_messages: boolean; mentions: boolean; show_preview: boolean; created_at: string;
 };
 const OWNER_KEY = "kp-push-device-owner";
 
@@ -44,7 +44,7 @@ function dbError(error: { message?: string; code?: string } | null) {
 
 export default function NotificationSettingsPage() {
   const { session, loading: authLoading } = useAuth();
-  const { messageSound, setMessageSound } = useActivity();
+  const { messageSound, setMessageSound, mentionSound, setMentionSound } = useActivity();
   const router = useRouter();
   const uid = session?.user.id;
   const [devices, setDevices] = useState<PushDevice[]>([]);
@@ -82,33 +82,21 @@ export default function NotificationSettingsPage() {
     if (!uid) { setDevices([]); setLoading(false); return; }
     setLoading(true);
     const { data, error: queryError } = await sb().from("push_subscriptions")
-      .select("id,endpoint,device_label,private_messages,group_messages,show_preview,created_at")
+      .select("id,endpoint,device_label,private_messages,group_messages,mentions,show_preview,created_at")
       .eq("user_id", uid).order("created_at", { ascending: false });
     if (queryError) {
       setPreviewPrivacyReady(false);
       setError(dbError(queryError));
     }
     else {
-      const rows = (data || []) as PushDevice[];
-      const hasPreviewEnabled = rows.some((row) => row.show_preview);
-      if (hasPreviewEnabled) {
-        // Désactive les anciens réglages d'aperçu sous le compte courant (RLS).
-        // Le contenu ne doit pas être inclus tant que le dispatcher ne le prend pas explicitement en charge.
-        const { error: privacyError } = await sb().from("push_subscriptions").update({ show_preview: false })
-          .eq("user_id", uid).eq("show_preview", true);
-        if (privacyError) {
-          setPreviewPrivacyReady(false);
-          setError(`Impossible de désactiver les anciens aperçus sur tous tes appareils : ${dbError(privacyError)}`);
-        } else rows.forEach((row) => { row.show_preview = false; });
-      }
-      if (!hasPreviewEnabled || rows.every((row) => !row.show_preview)) setPreviewPrivacyReady(true);
-      setDevices(rows);
+      setPreviewPrivacyReady(true);
+      setDevices((data || []) as PushDevice[]);
     }
     setLoading(false);
   }, [uid]);
   useEffect(() => { void loadDevices(); }, [loadDevices]);
 
-  const updateDevice = async (device: PushDevice, field: "private_messages" | "group_messages", value: boolean) => {
+  const updateDevice = async (device: PushDevice, field: "private_messages" | "group_messages" | "mentions" | "show_preview", value: boolean) => {
     if (!uid) return;
     const previous = device[field];
     setError("");
@@ -151,19 +139,21 @@ export default function NotificationSettingsPage() {
       const keys = subscription.toJSON().keys;
       if (!keys?.p256dh || !keys.auth) throw new Error("Le navigateur a renvoyé un abonnement incomplet. Actualise la page et réessaie.");
       const { data: existing, error: lookupError } = await sb().from("push_subscriptions")
-        .select("id,private_messages,group_messages").eq("user_id", uid).eq("endpoint", subscription.endpoint).maybeSingle();
+        .select("id,private_messages,group_messages,mentions,show_preview").eq("user_id", uid).eq("endpoint", subscription.endpoint).maybeSingle();
       if (lookupError) throw new Error(dbError(lookupError));
       const payload = {
         user_id: uid, endpoint: subscription.endpoint, p256dh: keys.p256dh, auth_key: keys.auth,
         device_label: deviceName(), private_messages: existing?.private_messages ?? true,
-        group_messages: existing?.group_messages ?? true, show_preview: false,
+        group_messages: existing?.group_messages ?? true, mentions: existing?.mentions ?? true,
+        show_preview: existing?.show_preview ?? false,
       };
       // Ne jamais faire un upsert global par endpoint : un conflit appartenant à
       // un autre user doit échouer à l'INSERT sous RLS, pas tenter un UPDATE.
       const { error: saveError } = existing
         ? await sb().from("push_subscriptions").update({
             p256dh: payload.p256dh, auth_key: payload.auth_key, device_label: payload.device_label,
-            private_messages: payload.private_messages, group_messages: payload.group_messages, show_preview: false,
+            private_messages: payload.private_messages, group_messages: payload.group_messages,
+            mentions: payload.mentions, show_preview: payload.show_preview,
           }).eq("id", existing.id).eq("user_id", uid)
         : await sb().from("push_subscriptions").insert(payload);
       if (saveError) {
@@ -237,11 +227,13 @@ export default function NotificationSettingsPage() {
       {notice && <div role="status" className="rounded-2xl border border-mint/30 bg-mint-soft px-4 py-3 text-sm text-ink mb-4 flex items-center gap-2"><Check size={17} className="text-mint" />{notice}</div>}
 
       <section className="panel overflow-hidden mb-5">
-        <div className="p-5 sm:p-6 border-b border-line"><div className="flex items-center gap-3"><span className="w-10 h-10 rounded-2xl bg-cobalt-soft text-cobalt grid place-items-center"><ShieldCheck size={20} /></span><div><h2 className="font-display text-lg font-bold">Préférences de messagerie</h2><p className="text-sm text-muted">Choisis les messages reçus pour chaque appareil.</p></div></div></div>
+        <div className="p-5 sm:p-6 border-b border-line"><div className="flex items-center gap-3"><span className="w-10 h-10 rounded-2xl bg-cobalt-soft text-cobalt grid place-items-center"><ShieldCheck size={20} /></span><div><h2 className="font-display text-lg font-bold">Préférences Push</h2><p className="text-sm text-muted">Choisis les catégories reçues sur chaque appareil.</p></div></div></div>
         <Preference icon={MessageCircle} title="Messages privés" description="Recevoir les nouveaux messages de tes conversations." field="private_messages" devices={devices} onChange={updateDevice} />
         <Preference icon={Users} title="Messages de groupe" description="Recevoir les nouveaux messages de tes groupes." field="group_messages" devices={devices} onChange={updateDevice} />
-        <div className="border-b border-line p-4 sm:px-6 flex items-center gap-3"><span className="w-9 h-9 rounded-xl bg-surface-2 text-ink-2 grid place-items-center shrink-0"><Bell size={17} /></span><span className="flex-1 min-w-0"><span className="block text-sm font-semibold">Aperçu du message</span><span className="block text-xs text-muted mt-0.5">Indisponible pour le moment : l’aperçu reste désactivé jusqu’à sa prise en charge par le service d’envoi.</span></span><span className="text-xs font-semibold text-muted bg-surface-2 rounded-full px-2.5 py-1">Désactivé</span></div>
+        <Preference icon={Bell} title="Mentions" description="Recevoir une notification quand quelqu’un te mentionne." field="mentions" devices={devices} onChange={updateDevice} />
+        <Preference icon={ShieldCheck} title="Aperçu du contenu" description="Autoriser l’affichage du texte sur l’écran verrouillé de cet appareil." field="show_preview" devices={devices} onChange={updateDevice} />
         <div className="p-4 sm:px-6 flex items-center gap-3"><span className="w-9 h-9 rounded-xl bg-surface-2 text-ink-2 grid place-items-center"><Volume2 size={17} /></span><span className="flex-1 min-w-0"><span className="block text-sm font-semibold">Son dans l’application</span><span className="text-xs text-muted">Son des bannières Realtime quand la page est ouverte.</span></span><Toggle checked={messageSound} onChange={setMessageSound} label="Activer le son dans l’application" /></div>
+        <div className="p-4 sm:px-6 flex items-center gap-3"><span className="w-9 h-9 rounded-xl bg-surface-2 text-ink-2 grid place-items-center"><AtSign size={17} /></span><span className="flex-1 min-w-0"><span className="block text-sm font-semibold">Son des mentions</span><span className="text-xs text-muted">Son des alertes Realtime de mention quand la page est ouverte.</span></span><Toggle checked={mentionSound} onChange={setMentionSound} label="Activer le son des mentions" /></div>
       </section>
 
       <section className="panel overflow-hidden">
@@ -264,6 +256,6 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (val
   return <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} className={cx("relative h-7 w-12 rounded-full transition-colors", checked ? "bg-cobalt" : "bg-line-strong")}><span className={cx("absolute top-1 h-5 w-5 rounded-full bg-white shadow-sm transition-transform", checked ? "translate-x-6" : "translate-x-1")} /></button>;
 }
 
-function Preference({ icon: Icon, title, description, field, devices, onChange }: { icon: typeof Bell; title: string; description: string; field: "private_messages" | "group_messages"; devices: PushDevice[]; onChange: (device: PushDevice, field: "private_messages" | "group_messages", value: boolean) => void }) {
+function Preference({ icon: Icon, title, description, field, devices, onChange }: { icon: typeof Bell; title: string; description: string; field: "private_messages" | "group_messages" | "mentions" | "show_preview"; devices: PushDevice[]; onChange: (device: PushDevice, field: "private_messages" | "group_messages" | "mentions" | "show_preview", value: boolean) => void }) {
   return <div className="border-b border-line p-4 sm:px-6 flex items-center gap-3"><span className="w-9 h-9 rounded-xl bg-surface-2 text-ink-2 grid place-items-center shrink-0"><Icon size={17} /></span><span className="flex-1 min-w-0"><span className="block text-sm font-semibold">{title}</span><span className="block text-xs text-muted mt-0.5">{description}</span></span>{devices.length ? <span className="flex flex-wrap justify-end gap-1.5">{devices.map((device) => <Toggle key={device.id} checked={device[field]} onChange={(value) => onChange(device, field, value)} label={`${title} — ${device.device_label || "appareil"}`} />)}</span> : <span className="text-xs text-muted">Aucun appareil</span>}</div>;
 }

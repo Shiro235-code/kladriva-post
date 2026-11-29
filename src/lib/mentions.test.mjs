@@ -8,6 +8,10 @@ test("finds a mention token in the middle of text", () => {
   assert.deepEqual(findMentionAtCaret("Bonjour @mar demain", 12), { atIndex: 8, query: "mar", endIndex: 12 });
 });
 
+test("activates suggestions immediately for an empty mention query", () => {
+  assert.deepEqual(findMentionAtCaret("Bonjour @", 9), { atIndex: 8, query: "", endIndex: 9 });
+});
+
 test("does not suggest inside an email address", () => {
   assert.equal(findMentionAtCaret("test@example.com", 8), null);
 });
@@ -67,4 +71,29 @@ test("mention migration enforces scoped reads, private writes, author checks, an
   assert.match(sql, /grant execute on function public\.search_mentions[\s\S]*?to authenticated/);
   assert.match(sql, /after delete or update of deleted_at on public\.messages/);
   assert.match(sql, /after delete or update of deleted_at on public\.group_messages/);
+});
+
+test("incremental mention push migration keeps claims server-only and checks current content access", async () => {
+  const migration = await readFile(new URL("../../supabase/migrations/008_mention_suggestions_and_push.sql", import.meta.url), "utf8");
+  assert.match(migration, /add column if not exists mentions boolean not null default true/);
+  assert.match(migration, /p_offset integer default 0/);
+  assert.match(migration, /n\.type = 'mention'[\s\S]*?s\.mentions/);
+  assert.match(migration, /public\.group_members gm[\s\S]*?gm\.user_id = n\.user_id/);
+  assert.match(migration, /public\.conversation_members cm[\s\S]*?cm\.user_id = n\.user_id/);
+  assert.match(migration, /revoke execute on function public\.claim_push_deliveries\(\) from public, anon, authenticated/);
+  assert.match(migration, /grant execute on function public\.claim_push_deliveries\(\) to service_role/);
+});
+
+test("push dispatcher retains custom auth, leases, privacy preference, and mention access checks", async () => {
+  const dispatcher = await readFile(new URL("../../supabase/functions/push-dispatcher/index.ts", import.meta.url), "utf8");
+  assert.match(dispatcher, /verify_push_dispatcher_token/);
+  assert.match(dispatcher, /x-dispatch-token/);
+  assert.match(dispatcher, /\.eq\("lease_id", job\.lease_id\)/);
+  assert.match(dispatcher, /subscription\.show_preview/);
+  assert.match(dispatcher, /mentionIsActive/);
+  assert.match(dispatcher, /groupMembership/);
+  assert.match(dispatcher, /conversationMembership/);
+  assert.match(dispatcher, /hasMentionPushForMessage/);
+  assert.match(dispatcher, /url: `\/p\/\$\{encodeURIComponent\(post\.id\)\}\?mention=1`/);
+  assert.match(dispatcher, /status === 404 \|\| status === 410/);
 });
